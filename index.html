@@ -1186,8 +1186,8 @@ tr.selected td{background-color:rgba(30,58,95,.1)!important}
   // [p7z47] Build stamp. Each release: bump ISR_BUILD + ISR_BUILD_NOTE, and push the
   // outgoing build onto ISR_BUILD_HISTORY. Console prints only the current build;
   // run isrBuildHistory() in the console to see the full lineage.
-  window.ISR_BUILD = 'p7z48';
-  window.ISR_BUILD_NOTE = 'mins-export-window';
+  window.ISR_BUILD = 'p7z49';
+  window.ISR_BUILD_NOTE = 'ps-newcf-memo';
   window.ISR_BUILD_HISTORY = [
     'dd-season-sync',
     'dd-slim',
@@ -1250,7 +1250,8 @@ tr.selected td{background-color:rgba(30,58,95,.1)!important}
     'mins-filters (p7z44)',
     'mins-header-filters (p7z45)',
     'flowcal-cross-season (p7z46)',
-    'short-build-stamp (p7z47)'
+    'short-build-stamp (p7z47)',
+    'mins-export-window (p7z48)'
   ];
   window.isrBuildHistory = function(){ console.log(window.ISR_BUILD_HISTORY.concat([window.ISR_BUILD_NOTE + ' (' + window.ISR_BUILD + ')']).join('\n')); };
   console.log('%c[ISR] build ' + window.ISR_BUILD + ' · ' + window.ISR_BUILD_NOTE, 'color:#16a34a;font-weight:bold');
@@ -4215,9 +4216,88 @@ function seasonNewCF(row, key, v){
   var owUp  = owRaw.toUpperCase();
   if (owUp === 'NONE') return 'Newness';
   if (owRaw) return 'CF';                       // incl. the CF / Carry Forward sentinel
+  // [p7z49] Only read the prior season's PST tiers if that season was actually
+  // pulled. Before p7z49 a PST without the prior season (e.g. SU26 dropped once
+  // HO26 is current) made EVERY FA26 SKU look tier-less → 'Newness', and
+  // psLateResolve routed FA26 carry-forwards in replen to READY TO ALLOCATE.
+  if (pstHasSeason(prev)) return pstPrevTierCF(p);
+  // Prior season not in this PST → the answer saved while it WAS pulled
+  // (rides in the snapshot), else '' — unknown, don't guess.
+  return newCfMemoGet(key, row.sku);
+}
+
+// ── [p7z49] PS New/CF memo ──────────────────────────────────────────────────
+// A season's New/CF hinges on whether the SKU had a tier the season BEFORE.
+// That's only knowable while the prior season is in the PST, so each build
+// saves the PST-derived answer for every registry season whose prior season
+// IS present, into P.newCfMemo (part of the published snapshot — no new table).
+// Folder loads carry the memo forward from the snapshot that was open, so a
+// season stays classified after its prior season leaves the PST pull. Overrides
+// (Force IA, prior-season tier_ow) are still read live ahead of the memo.
+//   P.newCfMemo = { FA26: { from:'SU26', asOf:'2026-11-23', cf:[sku…], nw:[sku…] } }
+function pstHasSeason(id) {
+  var set = window._pstSeasonsPresent;
+  return !!(set && id && set.has(String(id).toUpperCase()));
+}
+function pstPrevTierCF(p) {
+  p = p || {};
   if (String(p.corr_tier || '').trim()) return 'CF';
   var raw = String(p.store_tier_raw || p.tier || '').trim();
   return (raw && !NON_ALLOC_TIERS.has(raw.toUpperCase())) ? 'CF' : 'Newness';
+}
+var _newCfMemoIdx = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+function newCfMemoGet(key, sku) {
+  var P = window._lastParsed;
+  var m = P && P.newCfMemo && P.newCfMemo[key];
+  if (!m || !sku) return '';
+  var ix = _newCfMemoIdx && _newCfMemoIdx.get(m);
+  if (!ix) {
+    ix = { cf: new Set(m.cf || []), nw: new Set(m.nw || []) };
+    if (_newCfMemoIdx) _newCfMemoIdx.set(m, ix);
+  }
+  return ix.cf.has(sku) ? 'CF' : ix.nw.has(sku) ? 'Newness' : '';
+}
+function refreshNewCfMemo(P, rows) {
+  if (!P) return;
+  var memo = P.newCfMemo = P.newCfMemo || {};
+  var keys = SEASON_REGISTRY.map(function (x) { return x.id; });
+  Object.keys(memo).forEach(function (k) { if (keys.indexOf(k) === -1) delete memo[k]; });
+  var today = new Date().toISOString().slice(0, 10);
+  var fresh = {};
+  keys.forEach(function (k) {
+    var i = SEASON_SEQUENCE.indexOf(k);
+    var prev = i > 0 ? SEASON_SEQUENCE[i - 1] : '';
+    if (prev && pstHasSeason(prev)) fresh[k] = { from: prev, asOf: today, cf: [], nw: [] };
+  });
+  (rows || []).forEach(function (r) {
+    var ss = r.seasons || {};          // getter — read once per row
+    Object.keys(fresh).forEach(function (k) {
+      var s = ss[k];
+      if (!s || !s.hasPST) return;
+      (pstPrevTierCF(ss[fresh[k].from]) === 'CF' ? fresh[k].cf : fresh[k].nw).push(r.sku);
+    });
+  });
+  Object.keys(fresh).forEach(function (k) { memo[k] = fresh[k]; });
+  var parts = keys.map(function (k) {
+    var m = memo[k];
+    if (!m) return k + ': none';
+    return k + ': ' + (fresh[k] ? 'refreshed' : 'carried') + ' (vs ' + m.from + ', ' + m.asOf + ') ' + m.cf.length + ' CF / ' + m.nw.length + ' New';
+  });
+  console.log('[NewCF memo] ' + parts.join(' | '));
+  // Make a gap loud: PS SKUs that can't be classified won't route as late-PS.
+  var ps = SEASONS.ps, psi = SEASON_SEQUENCE.indexOf(ps), psPrev = psi > 0 ? SEASON_SEQUENCE[psi - 1] : '';
+  if (ps && psPrev && !pstHasSeason(psPrev)) {
+    var gap = (rows || []).filter(function (r) {
+      var s = (r.seasons || {})[ps];
+      return s && s.hasPST && String(s.tier || '').trim() && !newCfMemoGet(ps, r.sku)
+        && !String(getOWFor(r.sku, psPrev, 'tier_ow') || '').trim() && !isForceIA(getOWFor(r.sku, ps, 'force_ia'));
+    });
+    if (gap.length) {
+      var msg = gap.length + ' ' + ps + ' SKUs can\u2019t be classified New/CF (' + psPrev + ' not in PST and not in the saved memo) — they won\u2019t show as late-' + ps + ' receipts.';
+      console.warn('[NewCF memo] \u26a0 ' + msg + ' Include ' + psPrev + ' in one PST pull to fill the memo.', gap.slice(0, 50).map(function (r) { return r.sku; }));
+      try { showToast(msg, 6000); } catch (e) {}
+    }
+  }
 }
 // What the SKU Tracking grid shows/filters/exports for New/CF: the working
 // season reads row.new_cf live (it is recomputed in place by overrides); any
@@ -4972,6 +5052,9 @@ async function loadAllFiles(files) {
     extraMatrixPayloads,   // [p7y] { seasonId: {payload, source, asOf} } — display-season matrices
     backupMatrices: _bkState.backupMatrices,   // [p7z36] { seasonId: {payload, fileName, savedOn, asOf, stats} }
     matrixMode: _bkState.matrixMode,           // [p7z36] { seasonId: 'backup' } — absent = live
+    // [p7z49] carry the New/CF memo from the snapshot that was open; seasons
+    // whose prior season IS in this PST get refreshed in buildFromParsed.
+    newCfMemo: (window._lastParsed && window._lastParsed.newCfMemo) ? JSON.parse(JSON.stringify(window._lastParsed.newCfMemo)) : {},
     _globals: {
       MASTER_SIZES: window.MASTER_SIZES || {},
       SEASONS: { cs: SEASONS.cs, ns: SEASONS.ns, ps: SEASONS.ps },
@@ -5102,6 +5185,7 @@ async function buildFromParsed(P) {
   setProgress(90, 'Computing all SKU rows…');
   if (typeof cloudInit === 'function') { try { await cloudInit(); } catch(e){ console.warn('[Cloud] init error', e); } }
   ALL_ROWS = computeAllRows(lookups);
+  try { refreshNewCfMemo(P, ALL_ROWS); } catch (e) { console.warn('[NewCF memo] refresh failed', e); }   // [p7z49]
   try { seasonPivotParityCheck(ALL_ROWS); } catch(e){ console.warn("[season-pivot p1] parity check error", e); }
 
   const csCount  = Object.keys(lookups.pstBySku.cs).length;
@@ -5287,6 +5371,9 @@ function buildLookups({pstRows, invRows, lcwRows, newnessRows, flowCalRows,
   // ── PST: index by season+SKU and by season ──
   const pstBySeasonSku = {};
   const pstBySku = {cs:{}, ns:{}, ps:{}, extra:{}};
+  // [p7z49] Which season codes actually have rows in this PST. seasonNewCF
+  // only trusts a prior season's tiers when that season was really pulled.
+  window._pstSeasonsPresent = new Set();
 
   // ── Step 1: Find the header row ──
   // Scan every cell in every row up to row 15. The header row is the one that
@@ -5468,6 +5555,7 @@ function buildLookups({pstRows, invRows, lcwRows, newnessRows, flowCalRows,
 
     // Case-insensitive season comparison
     const su = season.toUpperCase();
+    if (su) window._pstSeasonsPresent.add(su);   // [p7z49]
     if (su === SEASONS.cs.toUpperCase()) { if (!pstBySku.cs[sku]) pstBySku.cs[sku] = obj; }
     if (su === SEASONS.ns.toUpperCase()) { if (!pstBySku.ns[sku]) pstBySku.ns[sku] = obj; }
     if (su === SEASONS.ps.toUpperCase()) { if (!pstBySku.ps[sku]) pstBySku.ps[sku] = obj; }
