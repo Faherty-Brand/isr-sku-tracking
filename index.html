@@ -1186,8 +1186,8 @@ tr.selected td{background-color:rgba(30,58,95,.1)!important}
   // [p7z47] Build stamp. Each release: bump ISR_BUILD + ISR_BUILD_NOTE, and push the
   // outgoing build onto ISR_BUILD_HISTORY. Console prints only the current build;
   // run isrBuildHistory() in the console to see the full lineage.
-  window.ISR_BUILD = 'p7z50';
-  window.ISR_BUILD_NOTE = 'ps-newcf-memo';
+  window.ISR_BUILD = 'p7z51';
+  window.ISR_BUILD_NOTE = 'end-date-plus-4w';
   window.ISR_BUILD_HISTORY = [
     'dd-season-sync',
     'dd-slim',
@@ -1251,7 +1251,8 @@ tr.selected td{background-color:rgba(30,58,95,.1)!important}
     'mins-header-filters (p7z45)',
     'flowcal-cross-season (p7z46)',
     'short-build-stamp (p7z47)',
-    'mins-export-window (p7z48)'
+    'mins-export-window (p7z48)',
+    'ps-newcf-memo (p7z50)'
   ];
   window.isrBuildHistory = function(){ console.log(window.ISR_BUILD_HISTORY.concat([window.ISR_BUILD_NOTE + ' (' + window.ISR_BUILD + ')']).join('\n')); };
   console.log('%c[ISR] build ' + window.ISR_BUILD + ' · ' + window.ISR_BUILD_NOTE, 'color:#16a34a;font-weight:bold');
@@ -7527,7 +7528,7 @@ function computeAllRows(lookups) {
     //     sentinel). End: infinity sentinel match OR duration-based end
     //     when finite duration is expected.
     //   • NEWNESS in fallback branch (AJ past, AH null): accept Syrup start in
-    //     [AJ+11, calc_start], and Syrup end = Syrup start + weeks_bought*7
+    //     [AJ+11, calc_start], and Syrup end = Syrup start + (weeks_bought+4)*7 [p7z51]
     //     (or infinity if md_exit=NONE / weeks=0). The fallback formula
     //     advances with today; comparing it sameDay against frozen Syrup
     //     configs is a moving target. Both strict-match (syrup=calc_start)
@@ -7880,6 +7881,13 @@ function cmpFilterDates(a, b) {
 //     comment was wrong. Code that needs to recognise "unbounded" should use
 //     isInfiniteEndDate() rather than comparing to a specific day.
 // Build via the same epoch math parseXLDate uses (1899-12-30) for byte-perfect parity.
+// [p7z51] End-date buffer. Every FINITE calculated end date is configured for
+// (weeks_bought + CFG_END_BUFFER_WEEKS) weeks, not weeks_bought. Does not touch
+// infinite ends (CF / md_exit NONE / weeks 0) or an End Date Override (end_ow).
+// Every place that derives an expected end from start + weeks MUST use
+// cfgEndDays() so generation, the date check and the debug helpers agree.
+const CFG_END_BUFFER_WEEKS = 4;
+function cfgEndDays(wks) { return (wks + CFG_END_BUFFER_WEEKS) * 7; }
 const CFG_CF_START_SERIAL = 45658;
 const CFG_INFINITY_SERIAL = 73050;
 function _serialToDate(s) {
@@ -8010,7 +8018,7 @@ function computeCalcEndDate({calc_start, new_cf, md_exit, weeks_bought, end_ow})
   const exitStr = String(md_exit || '').trim().toUpperCase();
   const wks = toNum(weeks_bought);
   if (exitStr === 'NONE' || wks === 0) return CFG_INFINITY_DATE;
-  return _addDays(calc_start, wks * 7);
+  return _addDays(calc_start, cfgEndDays(wks));
 }
 
 // Syrup Configs date strings can be ISO ("2026-04-29..."), serial-formatted,
@@ -8146,7 +8154,7 @@ function configDateParts({
     if (sameDay(syrup_end, calc_end)) {
       endOk = true;                                // infinity match
     } else if (hasFiniteDuration && syrup_end) {
-      const expectedEnd = _addDays(syrup_start, wks * 7);
+      const expectedEnd = _addDays(syrup_start, cfgEndDays(wks));
       endOk = sameDay(syrup_end, expectedEnd);
     } else {
       endOk = false;
@@ -8177,7 +8185,7 @@ function configDateParts({
       if (!hasFiniteDuration) {
         endOk = sameDay(syrup_end, calc_end);
       } else {
-        const expectedEnd = _addDays(syrup_start, wks * 7);
+        const expectedEnd = _addDays(syrup_start, cfgEndDays(wks));
         endOk = !!syrup_end && sameDay(syrup_end, expectedEnd);
       }
     } else {
@@ -8402,7 +8410,7 @@ window.dbgConfigDate = function(sku) {
     if (sameDay(syrupEndObj, calc_end)) {
       console.log(`  End check: matches infinity sentinel → end passes`);
     } else if (hasFiniteDuration && syrupStartObj && syrupEndObj) {
-      const expectedEnd = _addDays(syrupStartObj, wks * 7);
+      const expectedEnd = _addDays(syrupStartObj, cfgEndDays(wks));
       const endOk = sameDay(syrupEndObj, expectedEnd);
       console.log(`  End duration check: syrup_start (${fmt(syrupStartObj)}) + ${wks}w = ${fmt(expectedEnd)}  vs  syrup_end=${fmt(syrupEndObj)}  →  end ${endOk ? 'passes' : 'fails'}`);
     } else {
@@ -8438,7 +8446,7 @@ window.dbgConfigDate = function(sku) {
       if (expectsInfinity) {
         console.log(`  End check: strict (md_exit/weeks → infinity expected). sameDay=${sameDay(syrupEndObj, calc_end)}`);
       } else if (syrupStartObj && syrupEndObj) {
-        const expectedEnd = _addDays(syrupStartObj, wks * 7);
+        const expectedEnd = _addDays(syrupStartObj, cfgEndDays(wks));
         const endOk = sameDay(syrupEndObj, expectedEnd);
         console.log(`  End duration check: syrup_start (${fmt(syrupStartObj)}) + ${wks}w = ${fmt(expectedEnd)}  vs  syrup_end=${fmt(syrupEndObj)}  →  end ${endOk ? 'passes' : 'fails'}`);
       }
