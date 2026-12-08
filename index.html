@@ -1186,8 +1186,8 @@ tr.selected td{background-color:rgba(30,58,95,.1)!important}
   // [p7z47] Build stamp. Each release: bump ISR_BUILD + ISR_BUILD_NOTE, and push the
   // outgoing build onto ISR_BUILD_HISTORY. Console prints only the current build;
   // run isrBuildHistory() in the console to see the full lineage.
-  window.ISR_BUILD = 'p7z51';
-  window.ISR_BUILD_NOTE = 'end-date-plus-4w';
+  window.ISR_BUILD = 'p7z52';
+  window.ISR_BUILD_NOTE = 'md-config-cleanup';
   window.ISR_BUILD_HISTORY = [
     'dd-season-sync',
     'dd-slim',
@@ -1252,7 +1252,8 @@ tr.selected td{background-color:rgba(30,58,95,.1)!important}
     'flowcal-cross-season (p7z46)',
     'short-build-stamp (p7z47)',
     'mins-export-window (p7z48)',
-    'ps-newcf-memo (p7z50)'
+    'ps-newcf-memo (p7z50)',
+    'end-date-plus-4w (p7z51)'
   ];
   window.isrBuildHistory = function(){ console.log(window.ISR_BUILD_HISTORY.concat([window.ISR_BUILD_NOTE + ' (' + window.ISR_BUILD + ')']).join('\n')); };
   console.log('%c[ISR] build ' + window.ISR_BUILD + ' · ' + window.ISR_BUILD_NOTE, 'color:#16a34a;font-weight:bold');
@@ -1421,6 +1422,7 @@ setTimeout(function(){
           <button class="tools-item" id="copySkuBtn" onclick="copySkus();closeToolsMenu()">📋 Copy SKUs</button>
           <button class="tools-item" id="bulkNotesBtn" onclick="openBulkNotesModal();closeToolsMenu()">📝 Bulk Update</button>
           <button class="tools-item" id="auditNotesBtn" onclick="openAuditNotesModal();closeToolsMenu()" title="Audit strategy notes coverage across a list of SKUs">🔍 Audit Notes</button>
+          <button class="tools-item" id="mdCleanBtn" onclick="openMdCleanModal();closeToolsMenu()" title="List the store × SKU config rows to delete when MD SKUs stay on for only a few stores">🧹 MD Config Cleanup</button>
           <button class="tools-item" id="configsBtn" onclick="openConfigsModal();closeToolsMenu()" title="Generate Syrup config rows for all Off SKUs">⚙ Generate Configs</button>
           <div class="tools-item" style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:default" title="The season that drives all derived values and Syrup config output. Change this rarely — use the season toggle at the top for everyday viewing.">
             <span>🗓 Current Season</span>
@@ -2171,6 +2173,55 @@ setTimeout(function(){
 </div>
 
 <!-- CONFIGS GENERATOR MODAL -->
+<div class="modal-bg" id="mdCleanModal" onclick="if(event.target===this)closeMdCleanModal()">
+  <div class="modal-box" style="width:900px;max-width:95vw;max-height:90vh">
+    <div class="modal-title">MD Config Cleanup</div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.5;margin-bottom:12px">
+      For markdown SKUs that stay replenishable in only a few stores. Pick the stores that stay <b>ON</b>, enter the MD SKUs, then delete every <b>store × SKU</b> combination of the two lists below from the configs file. Stores come from the Store Codes file (open stores only).
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+      <div>
+        <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap">
+          <span style="font-size:11px;font-weight:600">1 · Stores staying ON</span>
+          <select id="mdcGroup" onchange="mdcLoadGroup()" style="font-size:11px;padding:3px 6px;border:1px solid var(--border);border-radius:5px;background:var(--surface);color:var(--text)"></select>
+          <button class="ia-action-btn" type="button" onclick="mdcSetAll(true)">All</button>
+          <button class="ia-action-btn" type="button" onclick="mdcSetAll(false)">None</button>
+        </div>
+        <input id="mdcFilter" type="text" placeholder="Filter stores…" oninput="mdcRenderStores()" style="width:100%;box-sizing:border-box;font-size:11px;padding:4px 6px;border:1px solid var(--border);border-radius:5px;margin-bottom:6px;background:var(--surface);color:var(--text)">
+        <div id="mdcStores" style="height:230px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:11px"></div>
+        <div id="mdcGroupWarn" style="font-size:10px;color:var(--orange);margin-top:4px;display:none"></div>
+      </div>
+      <div>
+        <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap">
+          <span style="font-size:11px;font-weight:600">2 · MD SKUs</span>
+          <button class="ia-action-btn" type="button" onclick="mdcLoadMdNotes()" title="Fill with every SKU carrying an MD strategy note in the current season">Load SKUs with MD note</button>
+          <button class="ia-action-btn" type="button" onclick="document.getElementById('mdcSkus').value='';mdcRender()">Clear</button>
+        </div>
+        <textarea class="modal-textarea" id="mdcSkus" style="height:262px" placeholder="Paste SKUs — one per line, or comma / space separated" oninput="mdcRender()"></textarea>
+      </div>
+    </div>
+    <div id="mdcStats" style="font-size:12px;font-weight:600;margin:14px 0 10px;padding:10px 12px;background:var(--surface2);border-radius:6px;color:var(--text)">—</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+      <div>
+        <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap">
+          <span style="font-size:11px;font-weight:600">Stores to delete <span id="mdcStoreCount" style="color:var(--muted)"></span></span>
+          <button class="ia-action-btn" type="button" onclick="mdcCopy('names')">Copy names</button>
+          <button class="ia-action-btn" type="button" onclick="mdcCopy('codes')">Copy codes</button>
+        </div>
+        <textarea class="modal-textarea" id="mdcOutStores" style="height:200px" readonly></textarea>
+      </div>
+      <div>
+        <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap">
+          <span style="font-size:11px;font-weight:600">SKUs to delete <span id="mdcSkuCount" style="color:var(--muted)"></span></span>
+          <button class="ia-action-btn" type="button" onclick="mdcCopy('skus')">Copy SKUs</button>
+        </div>
+        <textarea class="modal-textarea" id="mdcOutSkus" style="height:200px" readonly></textarea>
+      </div>
+    </div>
+    <div class="modal-actions"><button class="modal-btn" type="button" onclick="closeMdCleanModal()" style="background:var(--surface2);color:var(--text)">Close</button></div>
+  </div>
+</div>
+
 <div class="modal-bg" id="configsModal" onclick="if(event.target===this)closeConfigsModal()">
   <div class="modal-box" style="width:760px;max-width:94vw;max-height:88vh">
     <div class="modal-title">Generate Syrup Configs</div>
@@ -13993,6 +14044,123 @@ function _fmtConfigDate(s) {
   if (!d || isNaN(d)) return '';
   return `${d.getMonth()+1}/${d.getDate()}/${d.getFullYear()}`;
 }
+
+// ── [p7z52] MD Config Cleanup ───────────────────────────────────────────────
+// MD notes zero out every config row for a SKU. When some stores must stay ON
+// for the markdown, the SKUs get reconfigured to a "Markdown" store group — but
+// that group can ADD stores the SKU was never configured in. This tool lists the
+// store × SKU combinations to delete so only the kept stores remain:
+//   stores to delete = every open store NOT kept ON,   SKUs = the MD SKUs.
+// Store universe = Store Codes (open stores only). Kept set is editable and
+// defaults to the members of the chosen store group (default "Markdown").
+const MDC = { kept: new Set(), group: '', inited: false };
+function mdcAllStores() {
+  const m = (typeof STORE_CODE_MAP !== 'undefined' && STORE_CODE_MAP) ? STORE_CODE_MAP : {};
+  return Object.keys(m).sort((a, b) => a.localeCompare(b));
+}
+function mdcGroupKeys() {
+  const t = (typeof window.getTierToStores === 'function') ? (window.getTierToStores() || {}) : {};
+  return Object.keys(t).sort((a, b) => a.localeCompare(b));
+}
+function openMdCleanModal() {
+  const sel = document.getElementById('mdcGroup');
+  const keys = mdcGroupKeys();
+  const prev = MDC.group;
+  sel.innerHTML = keys.map(k => '<option value="' + k + '">' + k + '</option>').join('')
+    + '<option value="">(blank — pick stores)</option>';
+  const def = prev !== '' && keys.includes(prev) ? prev : (keys.includes('MARKDOWN') ? 'MARKDOWN' : '');
+  sel.value = def;
+  if (!MDC.inited || def !== prev) { MDC.inited = true; mdcLoadGroup(); } else mdcRenderStores();
+  document.getElementById('mdCleanModal').style.display = 'flex';
+  mdcRender();
+}
+function closeMdCleanModal() { document.getElementById('mdCleanModal').style.display = 'none'; }
+function mdcLoadGroup() {
+  const g = document.getElementById('mdcGroup').value;
+  MDC.group = g;
+  MDC.kept = new Set();
+  const warn = document.getElementById('mdcGroupWarn');
+  const t = (typeof window.getTierToStores === 'function') ? (window.getTierToStores() || {}) : {};
+  const members = g ? (t[g] || []) : [];
+  const open = new Set(mdcAllStores());
+  const missing = [];
+  members.forEach(n => { if (open.has(n)) MDC.kept.add(n); else missing.push(n); });
+  if (missing.length) { warn.style.display = ''; warn.textContent = 'Not in Store Codes (closed or unmapped), ignored: ' + missing.join(', '); }
+  else warn.style.display = 'none';
+  mdcRenderStores(); mdcRender();
+}
+function mdcSetAll(on) {
+  MDC.kept = on ? new Set(mdcAllStores()) : new Set();
+  mdcRenderStores(); mdcRender();
+}
+function mdcToggle(name, on) { if (on) MDC.kept.add(name); else MDC.kept.delete(name); mdcRender(); }
+function mdcRenderStores() {
+  const q = (document.getElementById('mdcFilter').value || '').trim().toLowerCase();
+  const m = STORE_CODE_MAP || {};
+  const box = document.getElementById('mdcStores');
+  box.innerHTML = '';
+  mdcAllStores().filter(n => !q || n.toLowerCase().includes(q) || String(m[n]).toLowerCase().includes(q)).forEach(n => {
+    const lab = document.createElement('label');
+    lab.style.cssText = 'display:flex;align-items:center;gap:6px;padding:2px 0;cursor:pointer';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.checked = MDC.kept.has(n);
+    cb.onchange = () => mdcToggle(n, cb.checked);
+    const tx = document.createElement('span');
+    tx.textContent = n + '  ';
+    const cd = document.createElement('span');
+    cd.style.cssText = 'color:var(--muted);font-family:var(--mono);font-size:10px';
+    cd.textContent = m[n];
+    lab.append(cb, tx, cd);
+    box.appendChild(lab);
+  });
+}
+function mdcParseSkus() {
+  const seen = new Set(), out = [];
+  String(document.getElementById('mdcSkus').value || '').split(/[\s,;]+/).forEach(x => {
+    const v = x.trim().toUpperCase();
+    if (v && !seen.has(v)) { seen.add(v); out.push(v); }
+  });
+  return out;
+}
+function mdcLoadMdNotes() {
+  const store = getNotesStore(), out = [];
+  Object.keys(store).forEach(sku => {
+    const hit = getNotesFor(store, sku, CONFIG_SEASON).some(n => {
+      const m = ADJUST_PREFIX_RE.exec(String(n.text || '').trim());
+      return m && m[1].toUpperCase() === 'MD';
+    });
+    if (hit) out.push(sku);
+  });
+  if (!out.length) { showToast('No SKUs with an MD note in ' + CONFIG_SEASON); return; }
+  const ta = document.getElementById('mdcSkus');
+  const have = new Set(mdcParseSkus());
+  out.sort().forEach(s => have.add(s.toUpperCase()));
+  ta.value = [...have].join('\n');
+  mdcRender();
+  showToast('Loaded ' + out.length + ' SKU(s) with an MD note');
+}
+function mdcCompute() {
+  const drop = mdcAllStores().filter(n => !MDC.kept.has(n));
+  return { drop, skus: mdcParseSkus(), codes: drop.map(n => STORE_CODE_MAP[n]) };
+}
+function mdcRender() {
+  const r = mdcCompute();
+  const total = mdcAllStores().length;
+  document.getElementById('mdcOutStores').value = r.drop.map(n => n + ' (' + STORE_CODE_MAP[n] + ')').join('\n');
+  document.getElementById('mdcOutSkus').value = r.skus.join('\n');
+  document.getElementById('mdcStoreCount').textContent = '(' + r.drop.length + ')';
+  document.getElementById('mdcSkuCount').textContent = '(' + r.skus.length + ')';
+  document.getElementById('mdcStats').textContent =
+    MDC.kept.size + ' of ' + total + ' open stores stay ON · ' + r.drop.length + ' store(s) × ' + r.skus.length
+    + ' SKU(s) = up to ' + (r.drop.length * r.skus.length).toLocaleString() + ' config rows to delete';
+}
+function mdcCopy(kind) {
+  const r = mdcCompute();
+  if (kind === 'names') _copyToClipboard(r.drop.join('\n'), 'Copied ' + r.drop.length + ' store names');
+  else if (kind === 'codes') _copyToClipboard(r.codes.join('\n'), 'Copied ' + r.codes.length + ' store codes');
+  else _copyToClipboard(r.skus.join('\n'), 'Copied ' + r.skus.length + ' SKUs');
+}
+document.addEventListener('keydown', function(e){ if (e.key === 'Escape') closeMdCleanModal(); });
 
 function openConfigsModal() {
   document.getElementById('configsModal').style.display = 'flex';
