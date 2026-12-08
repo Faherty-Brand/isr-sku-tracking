@@ -1186,7 +1186,7 @@ tr.selected td{background-color:rgba(30,58,95,.1)!important}
   // [p7z47] Build stamp. Each release: bump ISR_BUILD + ISR_BUILD_NOTE, and push the
   // outgoing build onto ISR_BUILD_HISTORY. Console prints only the current build;
   // run isrBuildHistory() in the console to see the full lineage.
-  window.ISR_BUILD = 'p7z49';
+  window.ISR_BUILD = 'p7z50';
   window.ISR_BUILD_NOTE = 'ps-newcf-memo';
   window.ISR_BUILD_HISTORY = [
     'dd-season-sync',
@@ -9194,10 +9194,13 @@ function lateFlowCalPick(seasonKey) {
     .filter(x => x.d instanceof Date && !isNaN(x.d))
     .sort((a, b) => a.d - b.d);
   if (!list.length) return null;
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  // First drop on/after today — the next real chance to allocate. Past the
-  // end of the calendar, the last one (Status then reads READY / ASAP).
-  return list.find(x => x.d >= today) || list[list.length - 1];
+  // [p7z50] ASAP rule: a pulled-in SKU takes the target season's EARLIEST Flow
+  // Cal delivery, even if that drop date has already passed (Status then reads
+  // READY / ASAP, so it goes live on the next allocation). Before p7z50 this
+  // picked the first drop on/after today, which pushed late pulls to a later
+  // month. A delivery the SKU already has in the target season still wins
+  // (see latePullPlan) and any pulled value is an ordinary override.
+  return list[0];
 }
 function latePullPlan(row, toKey) {
   const plan = { ok: false, why: '', toKey: toKey, deliv: '', tier: '', writeDeliv: false, writeTier: false, fromTier: '', fromDeliv: '' };
@@ -9261,7 +9264,7 @@ function ddLatePullIn(sku) {
   if (!plan.ok) { showToast('Can\'t pull ' + sku + ' into ' + CONFIG_SEASON + ': ' + plan.why, 3600); return; }
   const lines = [
     'Pull ' + sku + ' into ' + CONFIG_SEASON + ' as a Newness SKU?', '',
-    'Delivery: ' + plan.deliv + (plan.writeDeliv ? '  (override — next ' + CONFIG_SEASON + ' drop on the Flow Cal)' : '  (' + CONFIG_SEASON + ' value, unchanged)'),
+    'Delivery: ' + plan.deliv + (plan.writeDeliv ? '  (override — earliest ' + CONFIG_SEASON + ' delivery on the Flow Cal, so it goes live ASAP)' : '  (' + CONFIG_SEASON + ' value, unchanged)'),
     'Store Group: ' + plan.tier + (plan.writeTier ? '  (override, carried from ' + (row.ps_late || '') + ')' : '  (' + CONFIG_SEASON + ' value, unchanged)'),
     'Force IA: Y', '',
     'Configs then generate as ' + CONFIG_SEASON + ' IA rows for this SKU. Every value is an ordinary override you can change or clear in the panel.'
