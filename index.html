@@ -1186,9 +1186,10 @@ tr.selected td{background-color:rgba(30,58,95,.1)!important}
   // [p7z47] Build stamp. Each release: bump ISR_BUILD + ISR_BUILD_NOTE, and push the
   // outgoing build onto ISR_BUILD_HISTORY. Console prints only the current build;
   // run isrBuildHistory() in the console to see the full lineage.
-  window.ISR_BUILD = 'p7z52';
-  window.ISR_BUILD_NOTE = 'md-config-cleanup';
+  window.ISR_BUILD = 'p7z53';
+  window.ISR_BUILD_NOTE = 'oo-we-config-off';
   window.ISR_BUILD_HISTORY = [
+    'md-config-cleanup',
     'dd-season-sync',
     'dd-slim',
     'cross-tab-drilldown',
@@ -2695,6 +2696,19 @@ function cfgTierOnlyCF(offOnly) {
 function isDnaTier(t) {
   const up = String(t || '').trim().toUpperCase();
   return up === 'DROP' || up.indexOf('DO NOT ALLOCATE') !== -1;
+}
+// [p7z53] ONLINE ONLY / WHOLESALE EXCLUSIVE in the config season never get
+// stores, so ANY Syrup config against them is stale (typically left over from
+// the prior season's store group when the season flipped). Same expectation as
+// DNA — ZERO configured stores — except an ADD-strategy note ("ADD1 - …") is a
+// deliberate exception and keeps the normal not-in-season handling.
+function isNoStoreCfgTier(t) {
+  const up = String(t || '').trim().toUpperCase();
+  return up === 'ONLINE ONLY' || up === 'WHOLESALE EXCLUSIVE';
+}
+// Combined "expects zero configured stores" test shared by all three count sites.
+function cfgExpectsZero(tier, adjInfo) {
+  return isDnaTier(tier) || (isNoStoreCfgTier(tier) && !(adjInfo && adjInfo.hasAdd));
 }
 
 let SEASON_REGISTRY = [];
@@ -7450,7 +7464,7 @@ function computeAllRows(lookups) {
     // [p7z18] tier store names → SR/ADD notes that name stores count from them
     const _tierStoresCfg = ((typeof window.getTierToStores === 'function') ? (window.getTierToStores() || {}) : {})[effective_tier] || [];
     const adjInfo = analyzeAdjustmentNotes(getNotesFor(notesStore, sku, CONFIG_SEASON), _tierStoresCfg);
-    const _isDna = isDnaTier(effective_tier);   // [p7z21]
+    const _isDna = cfgExpectsZero(effective_tier, adjInfo);   // [p7z21][p7z53] DNA + Online Only / Wholesale Excl. (ADD exempt)
     // [p7z21] DNA expects 0 stores regardless of what the matrix says.
     const actualDelta = (_isDna ? 0 : cs_store_ct) - config_store_ct;
 
@@ -9697,7 +9711,7 @@ function recomputeRowDerived(row) {
   const configured = row.config_store_ct || 0;
   const hasCfg     = row._cfgPresent === true || !!row._cfgStatusUpper;
   const adjInfo    = analyzeAdjustmentNotes(getNotesFor(getNotesStore(), row.sku, CONFIG_SEASON), cfgTierStoresFor(row));   // [p7z18]
-  const _isDna     = isDnaTier(eff_tier_for_status);   // [p7z21] TWO-SITE PARITY
+  const _isDna     = cfgExpectsZero(eff_tier_for_status, adjInfo);   // [p7z21][p7z53] TWO-SITE PARITY
   const actualDelta = (_isDna ? 0 : expected) - configured;
 
   // Mirror count-aware logic from computeAllRows. See that block for full
@@ -11422,6 +11436,7 @@ function openDrilldown(sku) {
                     : 'pill-muted';
       r.push(['  Count Check', `<span class="pill ${ctPill}">${row.config_ct_status||'—'}</span>`]);
       r.push(['  Expected Stores (matrix)', isDnaTier(row.tier_ow || row.cs_tier) ? '0 (Do Not Allocate)'   // [p7z21]
+                                          : isNoStoreCfgTier(row.tier_ow || row.cs_tier) && row.config_ct_status === 'Off' ? '0 (' + (row.tier_ow || row.cs_tier) + ')'   // [p7z53]
                                           : row.cs_store_ct ? String(row.cs_store_ct) : '—']);
       r.push(['  Configured Stores (Syrup)', (row.config_store_ct ?? 0).toString()]);
       if (row.config_ct_status === 'Off' && row.config_ct_delta !== 0) {
@@ -11853,7 +11868,7 @@ function recomputeConfigFlagForSku(sku) {
   const adjInfo = analyzeAdjustmentNotes(notes, cfgTierStoresFor(row));   // [p7z18]
   const expected = row.cs_store_ct || 0;
   const configured = row.config_store_ct || 0;
-  const _isDna = isDnaTier(row.tier_ow || row.cs_tier);   // [p7z21] three-site parity
+  const _isDna = cfgExpectsZero(row.tier_ow || row.cs_tier, adjInfo);   // [p7z21][p7z53] three-site parity
   const actualDelta = (_isDna ? 0 : expected) - configured;
   const hasCfg = row._cfgPresent === true || !!row._cfgStatusUpper;
 
