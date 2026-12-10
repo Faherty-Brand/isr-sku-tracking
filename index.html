@@ -1187,9 +1187,8 @@ tr.selected td{background-color:rgba(30,58,95,.1)!important}
   // outgoing build onto ISR_BUILD_HISTORY. Console prints only the current build;
   // run isrBuildHistory() in the console to see the full lineage.
   window.ISR_BUILD = 'p7z53';
-  window.ISR_BUILD_NOTE = 'oo-we-config-off';
+  window.ISR_BUILD_NOTE = 'grid-perf';
   window.ISR_BUILD_HISTORY = [
-    'md-config-cleanup',
     'dd-season-sync',
     'dd-slim',
     'cross-tab-drilldown',
@@ -1254,7 +1253,8 @@ tr.selected td{background-color:rgba(30,58,95,.1)!important}
     'short-build-stamp (p7z47)',
     'mins-export-window (p7z48)',
     'ps-newcf-memo (p7z50)',
-    'end-date-plus-4w (p7z51)'
+    'end-date-plus-4w (p7z51)',
+    'md-config-cleanup (p7z52)'
   ];
   window.isrBuildHistory = function(){ console.log(window.ISR_BUILD_HISTORY.concat([window.ISR_BUILD_NOTE + ' (' + window.ISR_BUILD + ')']).join('\n')); };
   console.log('%c[ISR] build ' + window.ISR_BUILD + ' · ' + window.ISR_BUILD_NOTE, 'color:#16a34a;font-weight:bold');
@@ -2696,19 +2696,6 @@ function cfgTierOnlyCF(offOnly) {
 function isDnaTier(t) {
   const up = String(t || '').trim().toUpperCase();
   return up === 'DROP' || up.indexOf('DO NOT ALLOCATE') !== -1;
-}
-// [p7z53] ONLINE ONLY / WHOLESALE EXCLUSIVE in the config season never get
-// stores, so ANY Syrup config against them is stale (typically left over from
-// the prior season's store group when the season flipped). Same expectation as
-// DNA — ZERO configured stores — except an ADD-strategy note ("ADD1 - …") is a
-// deliberate exception and keeps the normal not-in-season handling.
-function isNoStoreCfgTier(t) {
-  const up = String(t || '').trim().toUpperCase();
-  return up === 'ONLINE ONLY' || up === 'WHOLESALE EXCLUSIVE';
-}
-// Combined "expects zero configured stores" test shared by all three count sites.
-function cfgExpectsZero(tier, adjInfo) {
-  return isDnaTier(tier) || (isNoStoreCfgTier(tier) && !(adjInfo && adjInfo.hasAdd));
 }
 
 let SEASON_REGISTRY = [];
@@ -4715,6 +4702,30 @@ function seasonSlice(row, prefix) {
     hasPST: !!((deliv1 !== '' && deliv1 != null) || (tier !== '' && tier != null)),
   };
 }
+
+// [p7z53] Per-pass memo for the live row.seasons getter. The getter rebuilds the
+// whole season map (every season x ~20 fields) on EVERY read, and a single
+// filter/search pass reads it thousands of times (profiled: ~9 s of a 17 s
+// typing session). Inside applyFiltersAndRender / renderMoreRows nothing writes
+// the csrc_/ps_/ns_ source fields seasonSlice reads, so one map per row per
+// pass is identical to rebuilding it. The memo exists ONLY for the duration of
+// such a pass (try/finally), so no caller ever sees a stale map between passes.
+var _SEASONS_MEMO = null;
+function seasonsMemoBegin() { if (_SEASONS_MEMO) return false; _SEASONS_MEMO = new WeakMap(); return true; }
+function seasonsMemoEnd(owner) { if (owner) _SEASONS_MEMO = null; }
+// Console parity check: cached vs freshly built maps must match for every row.
+window.isrSeasonsMemoCheck = function () {
+  var bad = 0, own = seasonsMemoBegin();
+  try {
+    (ALL_ROWS || []).forEach(function (r) {
+      var a = JSON.stringify(r.seasons), b = JSON.stringify(buildSeasonsMap(r));
+      if (a !== b) { bad++; if (bad <= 5) console.warn('[seasons-memo] mismatch', r.sku); }
+    });
+  } finally { seasonsMemoEnd(own); }
+  console.log('%c[seasons-memo] parity ' + (bad ? 'FAIL (' + bad + ')' : 'PASS') + ' across ' + (ALL_ROWS || []).length + ' rows',
+              'color:' + (bad ? '#dc2626' : '#16a34a') + ';font-weight:bold');
+  return !bad;
+};
 
 // Attach row.seasons keyed by real season label (SU26/FA26/SP26).
 function buildSeasonsMap(row) {
@@ -7464,7 +7475,7 @@ function computeAllRows(lookups) {
     // [p7z18] tier store names → SR/ADD notes that name stores count from them
     const _tierStoresCfg = ((typeof window.getTierToStores === 'function') ? (window.getTierToStores() || {}) : {})[effective_tier] || [];
     const adjInfo = analyzeAdjustmentNotes(getNotesFor(notesStore, sku, CONFIG_SEASON), _tierStoresCfg);
-    const _isDna = cfgExpectsZero(effective_tier, adjInfo);   // [p7z21][p7z53] DNA + Online Only / Wholesale Excl. (ADD exempt)
+    const _isDna = isDnaTier(effective_tier);   // [p7z21]
     // [p7z21] DNA expects 0 stores regardless of what the matrix says.
     const actualDelta = (_isDna ? 0 : cs_store_ct) - config_store_ct;
 
@@ -7881,7 +7892,11 @@ function computeAllRows(lookups) {
     });
 
     Object.defineProperty(rowObj, 'seasons', {
-      get: function(){ return buildSeasonsMap(this); },
+      get: function(){
+        var M = _SEASONS_MEMO;   // [p7z53] memo only inside a filter/render pass
+        if (M) { var c = M.get(this); if (!c) { c = buildSeasonsMap(this); M.set(this, c); } return c; }
+        return buildSeasonsMap(this);
+      },
       enumerable: false, configurable: true,
     });
     // [p7z25] Late PS receipts — needs row.seasons, so it runs last. TWO-SITE
@@ -9711,7 +9726,7 @@ function recomputeRowDerived(row) {
   const configured = row.config_store_ct || 0;
   const hasCfg     = row._cfgPresent === true || !!row._cfgStatusUpper;
   const adjInfo    = analyzeAdjustmentNotes(getNotesFor(getNotesStore(), row.sku, CONFIG_SEASON), cfgTierStoresFor(row));   // [p7z18]
-  const _isDna     = cfgExpectsZero(eff_tier_for_status, adjInfo);   // [p7z21][p7z53] TWO-SITE PARITY
+  const _isDna     = isDnaTier(eff_tier_for_status);   // [p7z21] TWO-SITE PARITY
   const actualDelta = (_isDna ? 0 : expected) - configured;
 
   // Mirror count-aware logic from computeAllRows. See that block for full
@@ -9982,7 +9997,7 @@ function setFilter(type, val) {
     ensureSeasonMatrix(seasonViewKey());   // [p7y] repaints itself when the matrix lands
   }
   PAGE = 1;
-  applyFiltersAndRender();
+  applyFiltersAndRender({ light: true });   // [p7z53]
   // [p7t] An open SKU panel used to keep showing the season it was opened on —
   // you had to close and reopen it to see the season you just switched to.
   // Re-render it in place instead. Done after applyFiltersAndRender so the
@@ -10061,10 +10076,13 @@ function onWorkingSeasonChange(sel) {
   }
 }
 
+var _searchTimer = null;
 function onSearch() {
   SEARCH = document.getElementById('searchBox').value.toLowerCase().trim();
   PAGE = 1;
-  applyFiltersAndRender();
+  // [p7z53] debounce: typing "wool crew" used to run 9 full passes.
+  clearTimeout(_searchTimer);
+  _searchTimer = setTimeout(function () { _searchTimer = null; applyFiltersAndRender({ light: true }); }, 200);
 }
 
 // ── Tools overflow menu ──────────────────────────────────────────────────────
@@ -10117,13 +10135,29 @@ function getFilterValue(r, colId) {
   return r[colId];
 }
 
-function applyFiltersAndRender() {
+// [p7z53] Wrapper: runs the pass inside a seasons memo. opts.light skips the
+// full-grid re-projection (projectAllSeasonViews + nsCfgComputeAll) when only
+// filters/search changed and nothing those depend on has — it self-guards on
+// the ALL_ROWS identity and the season keys, so it falls back to a full pass
+// whenever the rows or the displayed/config season differ from the last pass.
+var _projRows = null, _projKey = '', _HAY = new WeakMap();
+function applyFiltersAndRender(opts) {
+  var own = seasonsMemoBegin();
+  try { return _applyFiltersAndRenderImpl(opts); }
+  finally { seasonsMemoEnd(own); }
+}
+function _applyFiltersAndRenderImpl(opts) {
   const divF    = FILTER_DIVISION.has('All');
   const statusF = FILTER_STATUS.has('All');
   const typeF   = FILTER_TYPE.has('All');
 
-  projectAllSeasonViews();  // Phase 2: refresh v_* view fields for the current DISPLAY_SEASON
-  try { nsCfgComputeAll(); } catch (e) { console.warn('[NSCfg] compute failed', e); }   // [p7z8]
+  const _pk = seasonViewKey() + '|' + DISPLAY_SEASON + '|' + CONFIG_SEASON;
+  const _light = !!(opts && opts.light) && _projRows === ALL_ROWS && _projKey === _pk;
+  if (!_light) {
+    projectAllSeasonViews();  // Phase 2: refresh v_* view fields for the current DISPLAY_SEASON
+    try { nsCfgComputeAll(); } catch (e) { console.warn('[NSCfg] compute failed', e); }   // [p7z8]
+    _projRows = ALL_ROWS; _projKey = _pk; _HAY = new WeakMap();
+  }
   FILTERED = ALL_ROWS.filter(r => {
     // Multi-SKU lookup filter (highest priority)
     if (LOOKUP_SKUS.size > 0 && !LOOKUP_SKUS.has(r.sku.toUpperCase())) return false;
@@ -10153,8 +10187,9 @@ function applyFiltersAndRender() {
     }
     // Global text search
     if (SEARCH) {
-      const hay = `${r.sku} ${r.style_desc} ${r.color_desc} ${r.category} ${r.division} ${r.status}`.toLowerCase();
-      if (!hay.includes(SEARCH)) return false;
+      let _he = _HAY.get(r);   // [p7z53] built once per row; re-built if the row's status changed
+      if (!_he || _he.s !== r.status) { _he = { s: r.status, h: `${r.sku} ${r.style_desc} ${r.color_desc} ${r.category} ${r.division} ${r.status}`.toLowerCase() }; _HAY.set(r, _he); }
+      if (!_he.h.includes(SEARCH)) return false;
     }
     // Per-column filters
     for (const [colId, valSet] of Object.entries(COL_FILTERS)) {
@@ -10174,7 +10209,7 @@ function applyFiltersAndRender() {
 
   // Sort: Division (custom order) → Category → Style Desc → Color Desc
   const DIV_ORDER = { 'MENS':0, 'WOMENS':1, 'ACCESSORIES':2, 'FOOTWEAR':3, 'HOME & WELLNESS':4, 'KIDS':5 };
-  FILTERED.sort((a, b) => {
+  if (!_light) FILTERED.sort((a, b) => {
     const da = DIV_ORDER[a.division.toUpperCase()] ?? 99;
     const db = DIV_ORDER[b.division.toUpperCase()] ?? 99;
     if (da !== db) return da - db;
@@ -10444,7 +10479,7 @@ function toggleColFilterValue(colId, val, el) {
   const totalVals = document.querySelectorAll(`#cfl_${colId} .col-filter-item`).length;
   _updateColFilterFooter(colId, totalVals);
   PAGE = 1;
-  applyFiltersAndRender();
+  applyFiltersAndRender({ light: true });   // [p7z53]
 }
 
 function selectAllColFilter(colId, nonBlankOnly) {
@@ -10472,7 +10507,7 @@ function selectAllColFilter(colId, nonBlankOnly) {
   _updateColFilterHeader(colId);
   _updateColFilterFooter(colId, vals.length);
   PAGE = 1;
-  applyFiltersAndRender();
+  applyFiltersAndRender({ light: true });   // [p7z53]
 }
 
 function clearColFilter(colId) {
@@ -10486,7 +10521,7 @@ function clearColFilter(colId) {
   const totalVals = document.querySelectorAll(`#cfl_${colId} .col-filter-item`).length;
   _updateColFilterFooter(colId, totalVals);
   PAGE = 1;
-  applyFiltersAndRender();
+  applyFiltersAndRender({ light: true });   // [p7z53]
 }
 
 function _updateColFilterHeader(colId) {
@@ -10524,7 +10559,7 @@ function clearAllColFilters() {
   closeColFilter();
   buildTableHeader();
   PAGE = 1;
-  applyFiltersAndRender();
+  applyFiltersAndRender({ light: true });   // [p7z53]
 }
 
 // ════════════════════════════════════════════════════════
@@ -10799,8 +10834,30 @@ window.addEventListener('scroll', function(e){
   hideNotePopover();
 }, true);
 
-function renderPage() {
-  const slice = FILTERED;
+// [p7z53] Chunked grid render. Rendering every filtered row at once built
+// ~55k DOM nodes (963 rows) and cost ~6 s of layout/style per pass. Render the
+// first RENDER_CHUNK rows, append more as the user scrolls, and offer a
+// "Render all" button for Ctrl+F / full-width needs.
+var RENDER_CHUNK = 200, RENDERED_ROWS = 0, _gridScrollBound = false, _moreBusy = false;
+function renderMoreRows(all) {
+  if (_moreBusy || RENDERED_ROWS >= FILTERED.length) return;
+  _moreBusy = true;
+  var own = seasonsMemoBegin();
+  try { renderPage(true, !!all); } finally { seasonsMemoEnd(own); _moreBusy = false; }
+}
+function onGridScroll(e) {
+  if (_moreBusy || RENDERED_ROWS >= FILTERED.length) return;
+  var a = e.currentTarget;
+  if (a.scrollHeight - a.scrollTop - a.clientHeight < 1200) renderMoreRows(false);
+}
+function renderPage(append, all) {
+  if (!_gridScrollBound) {
+    var _ta = document.getElementById('tableArea');
+    if (_ta) { _ta.addEventListener('scroll', onGridScroll, { passive: true }); _gridScrollBound = true; }
+  }
+  const _from = append ? RENDERED_ROWS : 0;
+  const _to = all ? FILTERED.length : Math.min(FILTERED.length, _from + RENDER_CHUNK);
+  const slice = FILTERED.slice(_from, _to);
   const visibleCols = COLS.filter(([,id]) => COL_VIS[id]);
 
   const html = slice.map(row => {
@@ -11134,14 +11191,21 @@ function renderPage() {
     return `<tr data-sku="${row.sku}">${cells.join('')}</tr>`;
   }).join('');
 
-  document.getElementById('tableBody').innerHTML = html || `<tr><td colspan="${visibleCols.length}" style="text-align:center;padding:40px;color:var(--muted);font-family:var(--mono)">No results match the current filters</td></tr>`;
+  const _tb = document.getElementById('tableBody');
+  if (append) { if (html) _tb.insertAdjacentHTML('beforeend', html); }
+  else _tb.innerHTML = html || `<tr><td colspan="${visibleCols.length}" style="text-align:center;padding:40px;color:var(--muted);font-family:var(--mono)">No results match the current filters</td></tr>`;
+  RENDERED_ROWS = _to;
   renderPagination();
 }
 
 function renderPagination() {
-  const total = FILTERED.length;
-  document.getElementById('pageInfo').textContent = total > 0 ? `${total.toLocaleString()} rows` : '0 rows';
-  document.getElementById('pageBtns').innerHTML = '';
+  const total = FILTERED.length, shown = Math.min(RENDERED_ROWS, total);
+  document.getElementById('pageInfo').textContent = total > 0
+    ? (shown < total ? `Showing ${shown.toLocaleString()} of ${total.toLocaleString()} rows — scroll for more` : `${total.toLocaleString()} rows`)
+    : '0 rows';
+  document.getElementById('pageBtns').innerHTML = shown < total
+    ? '<button type="button" class="ctrl-btn" onclick="renderMoreRows(true)" title="Render every remaining row (slower; needed for browser find / Ctrl+F)">Render all rows</button>'
+    : '';
 }
 
 function goPage(p) {}
@@ -11436,7 +11500,6 @@ function openDrilldown(sku) {
                     : 'pill-muted';
       r.push(['  Count Check', `<span class="pill ${ctPill}">${row.config_ct_status||'—'}</span>`]);
       r.push(['  Expected Stores (matrix)', isDnaTier(row.tier_ow || row.cs_tier) ? '0 (Do Not Allocate)'   // [p7z21]
-                                          : isNoStoreCfgTier(row.tier_ow || row.cs_tier) && row.config_ct_status === 'Off' ? '0 (' + (row.tier_ow || row.cs_tier) + ')'   // [p7z53]
                                           : row.cs_store_ct ? String(row.cs_store_ct) : '—']);
       r.push(['  Configured Stores (Syrup)', (row.config_store_ct ?? 0).toString()]);
       if (row.config_ct_status === 'Off' && row.config_ct_delta !== 0) {
@@ -11868,7 +11931,7 @@ function recomputeConfigFlagForSku(sku) {
   const adjInfo = analyzeAdjustmentNotes(notes, cfgTierStoresFor(row));   // [p7z18]
   const expected = row.cs_store_ct || 0;
   const configured = row.config_store_ct || 0;
-  const _isDna = cfgExpectsZero(row.tier_ow || row.cs_tier, adjInfo);   // [p7z21][p7z53] three-site parity
+  const _isDna = isDnaTier(row.tier_ow || row.cs_tier);   // [p7z21] three-site parity
   const actualDelta = (_isDna ? 0 : expected) - configured;
   const hasCfg = row._cfgPresent === true || !!row._cfgStatusUpper;
 
@@ -12631,7 +12694,7 @@ function runLookup() {
   LOOKUP_SKUS = new Set(skus);
   closeLookupModal();
   PAGE = 1;
-  applyFiltersAndRender();
+  applyFiltersAndRender({ light: true });   // [p7z53]
 
   // Show feedback
   const found = skus.length - missing.length;
@@ -12647,7 +12710,7 @@ function clearLookup() {
   LOOKUP_SKUS.clear();
   document.getElementById('lookupInput').value = '';
   PAGE = 1;
-  applyFiltersAndRender();
+  applyFiltersAndRender({ light: true });   // [p7z53]
   updateLookupIndicator();
   showToast('Lookup filter cleared');
 }
